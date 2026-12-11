@@ -1,0 +1,38 @@
+import express from "express";
+import cors from "cors";
+import helmet from "helmet";
+import { env } from "./config/env.js";
+import healthRoutes from "./routes/health.js";
+import { notFoundHandler, errorHandler } from "./middleware/errorHandler.js";
+
+const app = express();
+
+app.use(helmet());
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow requests with no origin (e.g. curl, mobile apps, server-to-server)
+      if (!origin) return callback(null, true);
+      if (env.corsOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error("Not allowed by CORS"));
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
+
+// Stripe webhook route (mounted before express.json() so raw body is preserved for signature verification)
+// Will be registered in Phase 9: app.use("/api/webhooks", webhookRoutes);
+
+app.use(express.json({ limit: "2mb" }));
+app.use(express.urlencoded({ extended: true }));
+
+app.use("/api", healthRoutes);
+
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+export default app;
