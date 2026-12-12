@@ -10,6 +10,8 @@ import vendorRoutes from "./routes/vendor.js";
 import statsRoutes from "./routes/stats.js";
 import orderRoutes from "./routes/orders.js";
 import adminRoutes from "./routes/admin.js";
+import subscriptionRoutes from "./routes/subscriptions.js";
+import webhookRoutes from "./routes/webhooks.js";
 import { notFoundHandler, errorHandler } from "./middleware/errorHandler.js";
 
 const app = express();
@@ -32,7 +34,7 @@ app.use(
 );
 
 // Stripe webhook route (mounted before express.json() so raw body is preserved for signature verification)
-// Will be registered in Phase 9: app.use("/api/webhooks", webhookRoutes);
+app.use("/api/webhooks", webhookRoutes);
 
 app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: true }));
@@ -45,6 +47,7 @@ app.use("/api/vendor", vendorRoutes);
 app.use("/api/stats", statsRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/subscriptions", subscriptionRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
