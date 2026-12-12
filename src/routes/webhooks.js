@@ -60,6 +60,43 @@ export async function handleStripeEvent(event) {
     return { handled: true, duplicate: false };
   }
 
+  if (event.type === "invoice.payment_succeeded") {
+    const invoice = event.data.object;
+    const subscriptionId = invoice.subscription ? String(invoice.subscription) : null;
+    if (subscriptionId && invoice.billing_reason === "subscription_cycle") {
+      const prevTx = await transactions.findOne({ stripeSubscriptionId: subscriptionId });
+      if (prevTx) {
+        const renewalSessionId = `renewal_${invoice.id}`;
+        const exists = await transactions.findOne({ stripeSessionId: renewalSessionId });
+        if (!exists) {
+          const now = new Date();
+          const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+          await transactions.insertOne({
+            vendorId: prevTx.vendorId,
+            plan: "premium",
+            amount: invoice.amount_paid ? invoice.amount_paid / 100 : env.premiumPlanAmount,
+            currency: invoice.currency || env.premiumPlanCurrency,
+            stripeSessionId: renewalSessionId,
+            stripeSubscriptionId: subscriptionId,
+            status: "paid",
+            createdAt: now,
+          });
+          await users.updateOne(
+            { _id: prevTx.vendorId },
+            {
+              $set: {
+                subscriptionPlan: "premium",
+                subscriptionExpiresAt: expiresAt,
+                updatedAt: now,
+              },
+            }
+          );
+        }
+      }
+    }
+    return { handled: true };
+  }
+
   if (event.type === "invoice.payment_failed") {
     const invoice = event.data.object;
     const subscriptionId = invoice.subscription ? String(invoice.subscription) : null;
