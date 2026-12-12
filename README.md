@@ -2,6 +2,11 @@
 
 Production-ready REST API for **P For Pizza (PFP)**, built with Node.js, Express.js, MongoDB Native Driver, `jose` JWT verification (paired with Better Auth JWKS), Stripe Checkout & Webhooks, and ImgBB image hosting.
 
+## Live & Repository Links
+- **Live Website:** `<ADD_YOUR_DEPLOYED_CLIENT_URL>`
+- **Client Repository:** `<ADD_YOUR_CLIENT_GITHUB_REPO_URL>`
+- **Server Repository:** `<ADD_YOUR_SERVER_GITHUB_REPO_URL>`
+
 ## Tech Stack & Packages
 - **Runtime:** Node.js (ESM)
 - **Framework:** Express.js (`express`)
@@ -22,7 +27,7 @@ npm run dev
 - `PORT` — API port (default `5000`)
 - `NODE_ENV` — `development` or `production`
 - `MONGODB_URI` — MongoDB connection string
-- `MONGODB_DB_NAME` — Database name (`pizzahub`)
+- `MONGODB_DB_NAME` — Database name (`pforpizza`)
 - `FRONTEND_URL` — Client URL for Stripe redirects
 - `CORS_ORIGINS` — Comma-separated allowed origins
 - `BETTER_AUTH_URL` — Better Auth base URL (used for JWKS at `/api/auth/jwks`)
@@ -56,6 +61,10 @@ npm run seed:admin
 4. Server verifies `stripe-signature` via `stripe.webhooks.constructEvent`.
 5. `checkout.session.completed` checks `transactions.stripeSessionId` for idempotency, records the transaction, and activates `subscriptionPlan: "premium"` only when `payment_status === "paid"`.
 6. `customer.subscription.deleted` downgrades the vendor back to `"free"`.
+
+## Challenge Implementation Notes
+- **Advanced Search & Sorting (`GET /api/menu`):** Supports `search` (regex across `itemName`, `description`, `category`, `location`), `category`, `location`, `sort` (`newest`, `price_asc`, `price_desc`), and pagination (`page`, `limit`). Only `status: "approved"` items are returned publicly, with Premium vendors prioritized on default sort.
+- **JWT Verification Middleware Flow:** `verifyJwt` validates the Bearer JWT against Better Auth's JWKS endpoint using `jose`, `loadCurrentUser` fetches the authoritative user document from MongoDB `users` and enforces `isBlocked` + expired Premium downgrade, and `requireRole(...)` enforces route-level RBAC (`401`/`403`).
 
 ## Testing
 ```bash
