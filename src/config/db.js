@@ -3,19 +3,33 @@ import { env } from "./env.js";
 
 let client = null;
 let db = null;
+let connectPromise = null;
 
 /**
  * Connect to MongoDB and ensure required indexes exist on the 4 business collections.
+ * Deduplicates concurrent cold-start calls via a cached connectPromise.
  */
 export async function connectDB() {
   if (db) return db;
 
-  client = new MongoClient(env.mongodbUri);
-  await client.connect();
-  db = client.db(env.mongodbDbName);
+  if (!connectPromise) {
+    connectPromise = (async () => {
+      try {
+        const mongoClient = new MongoClient(env.mongodbUri);
+        await mongoClient.connect();
+        const database = mongoClient.db(env.mongodbDbName);
+        await ensureIndexes(database);
+        client = mongoClient;
+        db = database;
+        return database;
+      } catch (error) {
+        connectPromise = null;
+        throw error;
+      }
+    })();
+  }
 
-  await ensureIndexes(db);
-  return db;
+  return connectPromise;
 }
 
 export function getDB() {
@@ -79,6 +93,7 @@ export async function ensureIndexes(database) {
 }
 
 export async function closeDB() {
+  connectPromise = null;
   if (client) {
     await client.close();
     client = null;
