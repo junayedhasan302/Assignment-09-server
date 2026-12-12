@@ -6,7 +6,10 @@ export const env = {
   mongodbUri: process.env.MONGODB_URI || "mongodb://127.0.0.1:27017",
   mongodbDbName: process.env.MONGODB_DB_NAME || "pforpizza",
   frontendUrl: process.env.FRONTEND_URL || "http://localhost:3000",
-  corsOrigins: (process.env.CORS_ORIGINS || "http://localhost:3000")
+  corsOrigins: (
+    process.env.CORS_ORIGINS ||
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001"
+  )
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean),
