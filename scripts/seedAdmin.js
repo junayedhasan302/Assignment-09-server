@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { connectDB, getCollections, closeDB } from "../config/db.js";
+import { connectDB, getCollections, closeDB } from "../src/config/db.js";
 
 /**
  * Secure Admin Provisioning Script
@@ -34,7 +34,10 @@ async function seedAdmin() {
     if (!authUser) {
       const response = await fetch(`${betterAuthUrl}/api/auth/sign-up/email`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Origin: betterAuthUrl,
+        },
         body: JSON.stringify({ name, email, password }),
       });
 
