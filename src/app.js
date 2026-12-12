@@ -5,6 +5,9 @@ import { env } from "./config/env.js";
 import healthRoutes from "./routes/health.js";
 import userRoutes from "./routes/users.js";
 import menuRoutes from "./routes/menu.js";
+import uploadRoutes from "./routes/upload.js";
+import vendorRoutes from "./routes/vendor.js";
+import statsRoutes from "./routes/stats.js";
 import { notFoundHandler, errorHandler } from "./middleware/errorHandler.js";
 
 const app = express();
@@ -35,6 +38,9 @@ app.use(express.urlencoded({ extended: true }));
 app.use("/api", healthRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/menu", menuRoutes);
+app.use("/api/upload", uploadRoutes);
+app.use("/api/vendor", vendorRoutes);
+app.use("/api/stats", statsRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
