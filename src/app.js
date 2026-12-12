@@ -8,6 +8,7 @@ import menuRoutes from "./routes/menu.js";
 import uploadRoutes from "./routes/upload.js";
 import vendorRoutes from "./routes/vendor.js";
 import statsRoutes from "./routes/stats.js";
+import orderRoutes from "./routes/orders.js";
 import { notFoundHandler, errorHandler } from "./middleware/errorHandler.js";
 
 const app = express();
@@ -41,6 +42,7 @@ app.use("/api/menu", menuRoutes);
 app.use("/api/upload", uploadRoutes);
 app.use("/api/vendor", vendorRoutes);
 app.use("/api/stats", statsRoutes);
+app.use("/api/orders", orderRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
