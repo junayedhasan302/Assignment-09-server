@@ -4,8 +4,8 @@ Production-ready REST API for **P For Pizza (PFP)**, built with Node.js, Express
 
 ## Live & Repository Links
 - **Live Website:** `<ADD_YOUR_DEPLOYED_CLIENT_URL>`
-- **Client Repository:** `<ADD_YOUR_CLIENT_GITHUB_REPO_URL>`
-- **Server Repository:** `<ADD_YOUR_SERVER_GITHUB_REPO_URL>`
+- **Client Repository:** https://github.com/junayedhasan302/Assignment-09-client
+- **Server Repository:** https://github.com/junayedhasan302/Assignment-09-server
 
 ## Tech Stack & Packages
 - **Runtime:** Node.js (ESM)
