@@ -39,6 +39,15 @@ app.use("/api/webhooks", webhookRoutes);
 app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: true }));
 
+app.get("/", (_req, res) => {
+  res.json({
+    success: true,
+    service: "pfp-server",
+    message: "P For Pizza (PFP) API is running",
+    health: "/api/health",
+  });
+});
+
 app.use("/api", healthRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/menu", menuRoutes);
