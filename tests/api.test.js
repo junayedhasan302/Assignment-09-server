@@ -9,8 +9,48 @@ import { handleStripeEvent } from "../src/routes/webhooks.js";
 /**
  * Lightweight in-memory MongoDB collection mock for deterministic API & security testing.
  */
-function createMemoryCollection() {
+function createMemoryCollection(name = "") {
   const docs = [];
+
+  function assertUniqueConstraints(candidate, ignoreIdx = -1) {
+    if (name === "menuItems") {
+      const isActiveSlot =
+        typeof candidate.freeSlot === "number" &&
+        ["pending", "approved"].includes(candidate.status);
+      if (isActiveSlot) {
+        const conflict = docs.some(
+          (d, i) =>
+            i !== ignoreIdx &&
+            String(d.vendorId) === String(candidate.vendorId) &&
+            d.freeSlot === candidate.freeSlot &&
+            ["pending", "approved"].includes(d.status)
+        );
+        if (conflict) {
+          const err = new Error("Duplicate freeSlot for vendor");
+          err.code = 11000;
+          throw err;
+        }
+      }
+    }
+
+    if (name === "orders") {
+      if (["pending", "accepted"].includes(candidate.status)) {
+        const conflict = docs.some(
+          (d, i) =>
+            i !== ignoreIdx &&
+            String(d.customerId) === String(candidate.customerId) &&
+            String(d.itemId) === String(candidate.itemId) &&
+            d.deliveryDate === candidate.deliveryDate &&
+            ["pending", "accepted"].includes(d.status)
+        );
+        if (conflict) {
+          const err = new Error("Duplicate active order");
+          err.code = 11000;
+          throw err;
+        }
+      }
+    }
+  }
 
   function matches(doc, query = {}) {
     return Object.entries(query).every(([key, val]) => {
@@ -38,13 +78,22 @@ function createMemoryCollection() {
     async insertOne(doc) {
       const _id = doc._id || new ObjectId();
       const inserted = { ...doc, _id };
+      assertUniqueConstraints(inserted);
       docs.push(inserted);
       return { insertedId: _id };
     },
     async updateOne(query, update) {
       const idx = docs.findIndex((d) => matches(d, query));
       if (idx === -1) return { matchedCount: 0, modifiedCount: 0 };
-      if (update.$set) Object.assign(docs[idx], update.$set);
+      const next = { ...docs[idx] };
+      if (update.$set) Object.assign(next, update.$set);
+      if (update.$unset) {
+        for (const k of Object.keys(update.$unset)) {
+          delete next[k];
+        }
+      }
+      assertUniqueConstraints(next, idx);
+      docs[idx] = next;
       if (update.$push) {
         for (const [k, v] of Object.entries(update.$push)) {
           if (!Array.isArray(docs[idx][k])) docs[idx][k] = [];
@@ -56,7 +105,15 @@ function createMemoryCollection() {
     async findOneAndUpdate(query, update) {
       const idx = docs.findIndex((d) => matches(d, query));
       if (idx === -1) return null;
-      if (update.$set) Object.assign(docs[idx], update.$set);
+      const next = { ...docs[idx] };
+      if (update.$set) Object.assign(next, update.$set);
+      if (update.$unset) {
+        for (const k of Object.keys(update.$unset)) {
+          delete next[k];
+        }
+      }
+      assertUniqueConstraints(next, idx);
+      docs[idx] = next;
       return docs[idx];
     },
     async deleteOne(query) {
@@ -106,10 +163,10 @@ function createMemoryCollection() {
 
 function createMemoryDB() {
   const cols = {
-    users: createMemoryCollection(),
-    menuItems: createMemoryCollection(),
-    orders: createMemoryCollection(),
-    transactions: createMemoryCollection(),
+    users: createMemoryCollection("users"),
+    menuItems: createMemoryCollection("menuItems"),
+    orders: createMemoryCollection("orders"),
+    transactions: createMemoryCollection("transactions"),
   };
   return {
     cols,
@@ -678,5 +735,66 @@ describe("PizzaHub Backend Security & Business Logic Tests", () => {
     assert.equal(res.status, 400);
     const data = await res.json();
     assert.match(data.message, /too large/i);
+  });
+
+  it("enforces Free plan 3-item limit under concurrent requests", async () => {
+    const sampleItem = {
+      category: "Classic Pizzas",
+      description: "Crispy dough with San Marzano sauce and fresh basil.",
+      price: 15.5,
+      location: "Brooklyn",
+      images: ["https://i.ibb.co/example/pizza.jpg"],
+    };
+
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        fetch(`${baseUrl}/vendor/menu`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer vendor1",
+          },
+          body: JSON.stringify({ ...sampleItem, itemName: `Concurrent Pizza ${i}` }),
+        })
+      )
+    );
+
+    const statuses = responses.map((r) => r.status).sort();
+    assert.deepEqual(statuses, [201, 201, 201, 403, 403]);
+  });
+
+  it("prevents duplicate active orders under concurrent requests", async () => {
+    const vendor1 = await memDb.cols.users.findOne({ email: "vendor1@test.com" });
+    const itemInsert = await memDb.cols.menuItems.insertOne({
+      vendorId: vendor1._id,
+      itemName: "Concurrent Margherita",
+      category: "Classic Pizzas",
+      description: "Fresh basil and mozzarella.",
+      price: 14,
+      location: "NYC",
+      images: ["https://i.ibb.co/example/margherita.jpg"],
+      status: "approved",
+      createdAt: new Date(),
+    });
+
+    const responses = await Promise.all(
+      Array.from({ length: 3 }, () =>
+        fetch(`${baseUrl}/orders`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer customer",
+          },
+          body: JSON.stringify({
+            itemId: String(itemInsert.insertedId),
+            deliveryDate: "2026-12-25",
+            deliveryAddress: "123 Pizza Lane",
+          }),
+        })
+      )
+    );
+
+    const statuses = responses.map((r) => r.status).sort();
+    assert.deepEqual(statuses, [201, 409, 409]);
   });
 });

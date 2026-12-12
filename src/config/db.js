@@ -49,12 +49,29 @@ export async function ensureIndexes(database) {
     users.createIndex({ stripeSubscriptionId: 1 }, { sparse: true }),
 
     menuItems.createIndex({ vendorId: 1, status: 1 }),
+    menuItems.createIndex(
+      { vendorId: 1, freeSlot: 1 },
+      {
+        unique: true,
+        partialFilterExpression: {
+          freeSlot: { $type: "number" },
+          status: { $in: ["pending", "approved"] },
+        },
+      }
+    ),
     menuItems.createIndex({ status: 1, category: 1, location: 1 }),
     menuItems.createIndex({ price: 1 }),
 
     orders.createIndex({ customerId: 1, createdAt: -1 }),
     orders.createIndex({ vendorId: 1, status: 1 }),
     orders.createIndex({ customerId: 1, itemId: 1, deliveryDate: 1, status: 1 }),
+    orders.createIndex(
+      { customerId: 1, itemId: 1, deliveryDate: 1 },
+      {
+        unique: true,
+        partialFilterExpression: { status: { $in: ["pending", "accepted"] } },
+      }
+    ),
 
     transactions.createIndex({ stripeSessionId: 1 }, { unique: true }),
     transactions.createIndex({ vendorId: 1, createdAt: -1 }),

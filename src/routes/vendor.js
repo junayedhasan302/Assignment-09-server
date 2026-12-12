@@ -27,6 +27,24 @@ const updateMenuItemSchema = createMenuItemSchema.partial().extend({
   availability: z.enum(["active", "inactive"]).optional(),
 });
 
+const FREE_SLOTS = Array.from({ length: FREE_PLAN_ACTIVE_ITEM_LIMIT }, (_, i) => i + 1);
+
+async function getAvailableFreeSlots(menuItems, vendorId) {
+  const activeDocs = await menuItems
+    .find({ vendorId, status: { $in: ["pending", "approved"] } })
+    .toArray();
+
+  if (activeDocs.length >= FREE_PLAN_ACTIVE_ITEM_LIMIT) {
+    return [];
+  }
+
+  const usedSlots = new Set(
+    activeDocs.map((doc) => doc.freeSlot).filter((slot) => typeof slot === "number")
+  );
+  const remainingCapacity = FREE_PLAN_ACTIVE_ITEM_LIMIT - activeDocs.length;
+  return FREE_SLOTS.filter((slot) => !usedSlots.has(slot)).slice(0, remainingCapacity);
+}
+
 router.use(verifyJwt, loadCurrentUser, requireRole("vendor"));
 
 /**
@@ -62,22 +80,8 @@ router.post("/menu", async (req, res, next) => {
     const parsed = createMenuItemSchema.parse(req.body);
     const { menuItems } = getCollections();
 
-    if (!isVendorPremiumActive(req.user)) {
-      const activeCount = await menuItems.countDocuments({
-        vendorId: req.user._id,
-        status: { $in: ["pending", "approved"] },
-      });
-
-      if (activeCount >= FREE_PLAN_ACTIVE_ITEM_LIMIT) {
-        return res.status(403).json({
-          success: false,
-          message: `Free plan is limited to ${FREE_PLAN_ACTIVE_ITEM_LIMIT} active or pending menu items. Upgrade to Premium for unlimited items.`,
-        });
-      }
-    }
-
     const now = new Date();
-    const newItem = {
+    const baseItem = {
       vendorId: req.user._id,
       itemName: parsed.itemName,
       category: parsed.category,
@@ -90,13 +94,44 @@ router.post("/menu", async (req, res, next) => {
       updatedAt: now,
     };
 
-    const result = await menuItems.insertOne(newItem);
-    newItem._id = result.insertedId;
+    if (!isVendorPremiumActive(req.user)) {
+      const candidateSlots = await getAvailableFreeSlots(menuItems, req.user._id);
+      let insertedItem = null;
+
+      for (const slot of candidateSlots) {
+        try {
+          const itemWithSlot = { ...baseItem, freeSlot: slot };
+          const result = await menuItems.insertOne(itemWithSlot);
+          itemWithSlot._id = result.insertedId;
+          insertedItem = itemWithSlot;
+          break;
+        } catch (insertErr) {
+          if (insertErr?.code === 11000) continue;
+          throw insertErr;
+        }
+      }
+
+      if (!insertedItem) {
+        return res.status(403).json({
+          success: false,
+          message: `Free plan is limited to ${FREE_PLAN_ACTIVE_ITEM_LIMIT} active or pending menu items. Upgrade to Premium for unlimited items.`,
+        });
+      }
+
+      return res.status(201).json({
+        success: true,
+        message: "Menu item submitted for admin review.",
+        item: insertedItem,
+      });
+    }
+
+    const result = await menuItems.insertOne(baseItem);
+    baseItem._id = result.insertedId;
 
     return res.status(201).json({
       success: true,
       message: "Menu item submitted for admin review.",
-      item: newItem,
+      item: baseItem,
     });
   } catch (error) {
     return next(error);
@@ -144,26 +179,48 @@ router.patch("/menu/:id", async (req, res, next) => {
       });
     }
 
+    const unsetFields = {};
     if (parsed.availability === "inactive") {
       updates.status = "inactive";
+      unsetFields.freeSlot = "";
     } else if (parsed.availability === "active" && item.status === "inactive") {
+      updates.status = "pending";
       if (!isVendorPremiumActive(req.user)) {
-        const activeCount = await menuItems.countDocuments({
-          vendorId: req.user._id,
-          status: { $in: ["pending", "approved"] },
-        });
-        if (activeCount >= FREE_PLAN_ACTIVE_ITEM_LIMIT) {
+        const candidateSlots = await getAvailableFreeSlots(menuItems, req.user._id);
+        let reactivated = false;
+        for (const slot of candidateSlots) {
+          try {
+            await menuItems.updateOne(
+              { _id: item._id },
+              { $set: { ...updates, freeSlot: slot } }
+            );
+            reactivated = true;
+            break;
+          } catch (updateErr) {
+            if (updateErr?.code === 11000) continue;
+            throw updateErr;
+          }
+        }
+        if (!reactivated) {
           return res.status(403).json({
             success: false,
             message: `Free plan is limited to ${FREE_PLAN_ACTIVE_ITEM_LIMIT} active or pending menu items.`,
           });
         }
+        const updatedItem = await menuItems.findOne({ _id: item._id });
+        return res.json({
+          success: true,
+          message: "Menu item updated.",
+          item: updatedItem,
+        });
       }
-      // Re-activating sends item back to pending review unless previously approved
-      updates.status = "pending";
     }
 
-    await menuItems.updateOne({ _id: item._id }, { $set: updates });
+    const updateDoc =
+      Object.keys(unsetFields).length > 0
+        ? { $set: updates, $unset: unsetFields }
+        : { $set: updates };
+    await menuItems.updateOne({ _id: item._id }, updateDoc);
     const updatedItem = await menuItems.findOne({ _id: item._id });
 
     return res.json({

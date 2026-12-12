@@ -113,8 +113,19 @@ router.post("/", requireRole("customer"), async (req, res, next) => {
       updatedAt: now,
     };
 
-    const result = await orders.insertOne(newOrder);
-    newOrder._id = result.insertedId;
+    try {
+      const result = await orders.insertOne(newOrder);
+      newOrder._id = result.insertedId;
+    } catch (insertErr) {
+      if (insertErr?.code === 11000) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "You already have an active order for this item on the selected delivery date.",
+        });
+      }
+      throw insertErr;
+    }
 
     return res.status(201).json({
       success: true,

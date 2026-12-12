@@ -182,9 +182,14 @@ router.patch("/menu/:id/status", async (req, res, next) => {
     const parsed = menuStatusSchema.parse(req.body);
     const { menuItems } = getCollections();
 
+    const updateOp =
+      parsed.status === "rejected" || parsed.status === "inactive"
+        ? { $set: { status: parsed.status, updatedAt: new Date() }, $unset: { freeSlot: "" } }
+        : { $set: { status: parsed.status, updatedAt: new Date() } };
+
     const updated = await menuItems.findOneAndUpdate(
       { _id: new ObjectId(id) },
-      { $set: { status: parsed.status, updatedAt: new Date() } },
+      updateOp,
       { returnDocument: "after" }
     );
 
