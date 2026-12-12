@@ -82,8 +82,8 @@ router.post("/sync", verifyJwt, async (req, res, next) => {
 
     const newUser = {
       authUserId,
-      name: parsed.name || req.auth.name || "PizzaHub User",
-      email: email || `${authUserId}@users.pizzahub.local`,
+      name: parsed.name || req.auth.name || "PFP User",
+      email: email || `${authUserId}@users.pforpizza.local`,
       image: parsed.image || req.auth.image || "",
       role: assignedRole,
       isBlocked: false,

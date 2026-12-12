@@ -13,7 +13,7 @@ import { connectDB, getCollections, closeDB } from "../config/db.js";
  *   in server/.env and run: npm run seed:admin
  */
 async function seedAdmin() {
-  const name = process.env.ADMIN_NAME || "PizzaHub Admin";
+  const name = process.env.ADMIN_NAME || "P For Pizza Admin";
   const email = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD || "";
   const betterAuthUrl = process.env.BETTER_AUTH_URL || "http://localhost:3000";

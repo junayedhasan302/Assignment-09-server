@@ -53,7 +53,7 @@ router.post("/checkout", async (req, res, next) => {
           price_data: {
             currency: env.premiumPlanCurrency,
             product_data: {
-              name: "PizzaHub Vendor Premium Plan",
+              name: "P For Pizza Vendor Premium Plan",
               description: "Unlimited active menu items & featured placement",
             },
             unit_amount: Math.round(env.premiumPlanAmount * 100),

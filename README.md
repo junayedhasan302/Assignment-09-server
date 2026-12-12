@@ -1,6 +1,6 @@
-# PizzaHub — Express.js Backend Server
+# P For Pizza (PFP) — Express.js Backend Server
 
-Production-ready REST API for **PizzaHub**, built with Node.js, Express.js, MongoDB Native Driver, `jose` JWT verification (paired with Better Auth JWKS), Stripe Checkout & Webhooks, and ImgBB image hosting.
+Production-ready REST API for **P For Pizza (PFP)**, built with Node.js, Express.js, MongoDB Native Driver, `jose` JWT verification (paired with Better Auth JWKS), Stripe Checkout & Webhooks, and ImgBB image hosting.
 
 ## Tech Stack & Packages
 - **Runtime:** Node.js (ESM)

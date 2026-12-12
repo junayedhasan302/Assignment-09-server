@@ -8,7 +8,7 @@ async function startServer() {
     console.log("[MongoDB] Connected and indexes ensured.");
 
     app.listen(env.port, () => {
-      console.log(`[PizzaHub Server] Running on http://localhost:${env.port} (${env.nodeEnv})`);
+      console.log(`[P For Pizza Server] Running on http://localhost:${env.port} (${env.nodeEnv})`);
     });
   } catch (error) {
     console.error("[Startup Error] Failed to start server:", error);

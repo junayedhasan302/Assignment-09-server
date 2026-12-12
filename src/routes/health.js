@@ -5,7 +5,7 @@ const router = Router();
 router.get("/health", (_req, res) => {
   res.json({
     success: true,
-    service: "pizzahub-server",
+    service: "pfp-server",
     status: "ok",
     timestamp: new Date().toISOString(),
   });
