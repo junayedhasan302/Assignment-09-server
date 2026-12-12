@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { ObjectId } from "mongodb";
 import { getCollections } from "../config/db.js";
+import { optionalAuth } from "../middleware/auth.js";
 
 const router = Router();
 
@@ -9,6 +10,20 @@ function escapeRegex(str) {
 }
 
 function buildVendorLookupStages() {
+  const now = new Date();
+  const activePremiumCond = {
+    $and: [
+      { $eq: ["$vendorDoc.subscriptionPlan", "premium"] },
+      {
+        $or: [
+          { $eq: ["$vendorDoc.subscriptionExpiresAt", null] },
+          { $not: ["$vendorDoc.subscriptionExpiresAt"] },
+          { $gt: ["$vendorDoc.subscriptionExpiresAt", now] },
+        ],
+      },
+    ],
+  };
+
   return [
     {
       $lookup: {
@@ -31,10 +46,12 @@ function buildVendorLookupStages() {
           name: "$vendorDoc.name",
           businessName: "$vendorDoc.businessName",
           image: "$vendorDoc.image",
-          subscriptionPlan: { $ifNull: ["$vendorDoc.subscriptionPlan", "free"] },
+          subscriptionPlan: {
+            $cond: [activePremiumCond, "premium", "free"],
+          },
         },
         isPremiumVendor: {
-          $cond: [{ $eq: ["$vendorDoc.subscriptionPlan", "premium"] }, 1, 0],
+          $cond: [activePremiumCond, 1, 0],
         },
       },
     },
@@ -154,9 +171,10 @@ router.get("/", async (req, res, next) => {
 
 /**
  * GET /api/menu/:id
- * Public item details endpoint. Validates ObjectId and returns 404 if missing or unavailable.
+ * Public item details endpoint. Only approved items are publicly accessible.
+ * Owning vendors and admins may view non-approved items.
  */
-router.get("/:id", async (req, res, next) => {
+router.get("/:id", optionalAuth, async (req, res, next) => {
   try {
     const { id } = req.params;
     if (!ObjectId.isValid(id)) {
@@ -180,6 +198,20 @@ router.get("/:id", async (req, res, next) => {
         success: false,
         message: "Menu item not found.",
       });
+    }
+
+    if (item.status !== "approved") {
+      const isAdmin = req.user?.role === "admin";
+      const isOwningVendor =
+        req.user?.role === "vendor" &&
+        String(item.vendorId) === String(req.user._id);
+
+      if (!isAdmin && !isOwningVendor) {
+        return res.status(404).json({
+          success: false,
+          message: "Menu item not found or currently unavailable.",
+        });
+      }
     }
 
     return res.json({

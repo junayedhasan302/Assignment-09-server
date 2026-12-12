@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { getCollections } from "../config/db.js";
 import { verifyJwt, loadCurrentUser } from "../middleware/auth.js";
+import { isVendorPremiumActive } from "../utils/subscription.js";
 
 const router = Router();
 
@@ -53,6 +54,21 @@ router.post("/sync", verifyJwt, async (req, res, next) => {
           { $set: { authUserId, updatedAt: new Date() } }
         );
         existing.authUserId = authUserId;
+      }
+
+      if (existing.subscriptionPlan === "premium" && !isVendorPremiumActive(existing)) {
+        await users.updateOne(
+          { _id: existing._id },
+          {
+            $set: {
+              subscriptionPlan: "free",
+              subscriptionExpiresAt: null,
+              updatedAt: new Date(),
+            },
+          }
+        );
+        existing.subscriptionPlan = "free";
+        existing.subscriptionExpiresAt = null;
       }
 
       return res.json({

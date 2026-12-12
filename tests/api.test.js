@@ -88,10 +88,16 @@ function createMemoryCollection() {
       };
       return chain;
     },
-    aggregate() {
+    aggregate(pipeline = []) {
       return {
         async toArray() {
-          return docs;
+          let result = [...docs];
+          for (const stage of pipeline) {
+            if (stage.$match) {
+              result = result.filter((d) => matches(d, stage.$match));
+            }
+          }
+          return result;
         },
       };
     },
@@ -414,5 +420,177 @@ describe("PizzaHub Backend Security & Business Logic Tests", () => {
 
     const downgradedVendor = await memDb.cols.users.findOne({ _id: vendor1._id });
     assert.equal(downgradedVendor.subscriptionPlan, "free");
+  });
+
+  it("blocks public/customer access to non-approved menu items while preserving owner/admin access", async () => {
+    const vendor1 = await memDb.cols.users.findOne({ email: "vendor1@test.com" });
+    const pendingItem = await memDb.cols.menuItems.insertOne({
+      vendorId: vendor1._id,
+      itemName: "Pending Secret Pizza",
+      category: "Classic Pizzas",
+      description: "Not approved yet.",
+      price: 16,
+      location: "NYC",
+      images: ["https://i.ibb.co/example/pending.jpg"],
+      status: "pending",
+      createdAt: new Date(),
+    });
+
+    const publicRes = await fetch(`${baseUrl}/menu/${pendingItem.insertedId}`);
+    assert.equal(publicRes.status, 404);
+
+    const custRes = await fetch(`${baseUrl}/menu/${pendingItem.insertedId}`, {
+      headers: { Authorization: "Bearer customer" },
+    });
+    assert.equal(custRes.status, 404);
+
+    const otherVendorRes = await fetch(`${baseUrl}/menu/${pendingItem.insertedId}`, {
+      headers: { Authorization: "Bearer vendor2" },
+    });
+    assert.equal(otherVendorRes.status, 404);
+
+    const ownerRes = await fetch(`${baseUrl}/menu/${pendingItem.insertedId}`, {
+      headers: { Authorization: "Bearer vendor1" },
+    });
+    assert.equal(ownerRes.status, 200);
+
+    const adminRes = await fetch(`${baseUrl}/menu/${pendingItem.insertedId}`, {
+      headers: { Authorization: "Bearer admin" },
+    });
+    assert.equal(adminRes.status, 200);
+  });
+
+  it("downgrades expired Premium subscriptions and enforces Free 3-item limit", async () => {
+    const vendor1 = await memDb.cols.users.findOne({ email: "vendor1@test.com" });
+    await memDb.cols.users.updateOne(
+      { _id: vendor1._id },
+      {
+        $set: {
+          subscriptionPlan: "premium",
+          subscriptionExpiresAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+        },
+      }
+    );
+
+    // Reading /users/me triggers automatic expiration downgrade
+    const meRes = await fetch(`${baseUrl}/users/me`, {
+      headers: { Authorization: "Bearer vendor1" },
+    });
+    assert.equal(meRes.status, 200);
+    const meData = await meRes.json();
+    assert.equal(meData.user.subscriptionPlan, "free");
+
+    // Enforces 3-item limit after expiration
+    const sampleItem = {
+      itemName: "Expired Plan Pizza",
+      category: "Classic Pizzas",
+      description: "Testing limit after premium expiration.",
+      price: 15,
+      location: "NYC",
+      images: ["https://i.ibb.co/example/p.jpg"],
+    };
+    for (let i = 1; i <= 3; i++) {
+      const r = await fetch(`${baseUrl}/vendor/menu`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer vendor1",
+        },
+        body: JSON.stringify({ ...sampleItem, itemName: `Pizza ${i}` }),
+      });
+      assert.equal(r.status, 201);
+    }
+    const r4 = await fetch(`${baseUrl}/vendor/menu`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer vendor1",
+      },
+      body: JSON.stringify({ ...sampleItem, itemName: "Pizza 4" }),
+    });
+    assert.equal(r4.status, 403);
+  });
+
+  it("rejects past and invalid calendar delivery dates on order creation", async () => {
+    const vendor1 = await memDb.cols.users.findOne({ email: "vendor1@test.com" });
+    const itemInsert = await memDb.cols.menuItems.insertOne({
+      vendorId: vendor1._id,
+      itemName: "Approved Pizza",
+      category: "Classic Pizzas",
+      description: "Fresh baked pizza.",
+      price: 14,
+      location: "NYC",
+      images: ["https://i.ibb.co/example/p.jpg"],
+      status: "approved",
+      createdAt: new Date(),
+    });
+
+    const pastRes = await fetch(`${baseUrl}/orders`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer customer",
+      },
+      body: JSON.stringify({
+        itemId: String(itemInsert.insertedId),
+        deliveryDate: "2020-01-01",
+        deliveryAddress: "123 Pizza Lane",
+      }),
+    });
+    assert.equal(pastRes.status, 400);
+
+    const invalidDateRes = await fetch(`${baseUrl}/orders`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer customer",
+      },
+      body: JSON.stringify({
+        itemId: String(itemInsert.insertedId),
+        deliveryDate: "2026-02-30",
+        deliveryAddress: "123 Pizza Lane",
+      }),
+    });
+    assert.equal(invalidDateRes.status, 400);
+  });
+
+  it("prevents vendors from toggling rejected items to inactive or active", async () => {
+    const vendor1 = await memDb.cols.users.findOne({ email: "vendor1@test.com" });
+    const rejectedItem = await memDb.cols.menuItems.insertOne({
+      vendorId: vendor1._id,
+      itemName: "Rejected Pizza",
+      category: "Classic Pizzas",
+      description: "Rejected by admin.",
+      price: 12,
+      location: "NYC",
+      images: ["https://i.ibb.co/example/rej.jpg"],
+      status: "rejected",
+      createdAt: new Date(),
+    });
+
+    const res = await fetch(`${baseUrl}/vendor/menu/${rejectedItem.insertedId}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer vendor1",
+      },
+      body: JSON.stringify({ availability: "inactive" }),
+    });
+    assert.equal(res.status, 400);
+  });
+
+  it("returns HTTP 400 for Multer oversized file uploads", async () => {
+    const oversizedBuffer = Buffer.alloc(5 * 1024 * 1024 + 100, 0);
+    const form = new FormData();
+    form.append("image", new Blob([oversizedBuffer], { type: "image/png" }), "big.png");
+
+    const res = await fetch(`${baseUrl}/upload/image`, {
+      method: "POST",
+      headers: { Authorization: "Bearer vendor1" },
+      body: form,
+    });
+    assert.equal(res.status, 400);
+    const data = await res.json();
+    assert.match(data.message, /too large/i);
   });
 });

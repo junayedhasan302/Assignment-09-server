@@ -37,6 +37,25 @@ router.post("/", requireRole("customer"), async (req, res, next) => {
       return res.status(400).json({ success: false, message: "Invalid menu item ID." });
     }
 
+    const parsedDate = new Date(`${parsed.deliveryDate}T00:00:00.000Z`);
+    if (
+      Number.isNaN(parsedDate.getTime()) ||
+      parsedDate.toISOString().slice(0, 10) !== parsed.deliveryDate
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid calendar delivery date.",
+      });
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (parsed.deliveryDate < todayStr) {
+      return res.status(400).json({
+        success: false,
+        message: "Delivery date cannot be in the past.",
+      });
+    }
+
     const { menuItems, orders } = getCollections();
     const item = await menuItems.findOne({ _id: new ObjectId(parsed.itemId) });
 

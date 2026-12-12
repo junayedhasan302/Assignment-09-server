@@ -137,6 +137,13 @@ router.patch("/menu/:id", async (req, res, next) => {
     if (parsed.location !== undefined) updates.location = parsed.location;
     if (parsed.images !== undefined) updates.images = parsed.images;
 
+    if (parsed.availability !== undefined && item.status === "rejected") {
+      return res.status(400).json({
+        success: false,
+        message: "Rejected menu items cannot be activated or marked inactive.",
+      });
+    }
+
     if (parsed.availability === "inactive") {
       updates.status = "inactive";
     } else if (parsed.availability === "active" && item.status === "inactive") {

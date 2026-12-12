@@ -16,3 +16,7 @@ export function isVendorPremiumActive(user) {
   }
   return true;
 }
+
+export function getEffectiveSubscriptionPlan(user) {
+  return isVendorPremiumActive(user) ? "premium" : "free";
+}

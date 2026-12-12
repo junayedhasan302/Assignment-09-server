@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { env } from "../config/env.js";
 import { getCollections } from "../config/db.js";
+import { isVendorPremiumActive } from "../utils/subscription.js";
 
 let jwks = null;
 
@@ -103,10 +104,66 @@ export async function loadCurrentUser(req, res, next) {
       });
     }
 
+    // Automatically downgrade expired Premium subscriptions on read
+    if (user.subscriptionPlan === "premium" && !isVendorPremiumActive(user)) {
+      await users.updateOne(
+        { _id: user._id },
+        {
+          $set: {
+            subscriptionPlan: "free",
+            subscriptionExpiresAt: null,
+            updatedAt: new Date(),
+          },
+        }
+      );
+      user.subscriptionPlan = "free";
+      user.subscriptionExpiresAt = null;
+    }
+
     req.user = user;
     return next();
   } catch (error) {
     return next(error);
+  }
+}
+
+/**
+ * Optional authentication middleware for public routes that grant extra visibility
+ * to authenticated owners/admins (e.g. GET /api/menu/:id).
+ */
+export async function optionalAuth(req, _res, next) {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      req.user = null;
+      return next();
+    }
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+      req.user = null;
+      return next();
+    }
+
+    const verifier = customJwtVerifier || defaultVerifyToken;
+    const payload = await verifier(token);
+    if (!payload || !payload.sub) {
+      req.user = null;
+      return next();
+    }
+
+    const { users } = getCollections();
+    const email = payload.email ? String(payload.email).toLowerCase() : null;
+    const authUserId = String(payload.sub);
+    const query = email
+      ? { $or: [{ authUserId }, { email }] }
+      : { authUserId };
+    const user = await users.findOne(query);
+
+    req.user = user && !user.isBlocked ? user : null;
+    return next();
+  } catch {
+    req.user = null;
+    return next();
   }
 }
 

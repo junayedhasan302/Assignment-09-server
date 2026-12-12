@@ -14,6 +14,18 @@ export function errorHandler(err, req, res, _next) {
     console.error("[Server Error]", err);
   }
 
+  // Handle Multer upload errors cleanly with HTTP 400
+  if (err.name === "MulterError") {
+    const msg =
+      err.code === "LIMIT_FILE_SIZE"
+        ? "Image file is too large. Maximum allowed size is 5MB."
+        : err.message || "Invalid file upload.";
+    return res.status(400).json({
+      success: false,
+      message: msg,
+    });
+  }
+
   // Handle Zod validation errors cleanly
   if (err.name === "ZodError") {
     return res.status(400).json({
