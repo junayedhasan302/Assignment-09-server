@@ -1,0 +1,418 @@
+import { describe, it, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { ObjectId } from "mongodb";
+import app from "../src/app.js";
+import { setTestDB } from "../src/config/db.js";
+import { setJwtVerifier } from "../src/middleware/auth.js";
+import { handleStripeEvent } from "../src/routes/webhooks.js";
+
+/**
+ * Lightweight in-memory MongoDB collection mock for deterministic API & security testing.
+ */
+function createMemoryCollection() {
+  const docs = [];
+
+  function matches(doc, query = {}) {
+    return Object.entries(query).every(([key, val]) => {
+      if (key === "$or" && Array.isArray(val)) {
+        return val.some((sub) => matches(doc, sub));
+      }
+      const docVal = doc[key];
+      if (val && typeof val === "object" && !ObjectId.isValid(val) && !(val instanceof ObjectId)) {
+        if ("$in" in val) {
+          return val.$in.some((item) => String(item) === String(docVal));
+        }
+      }
+      if (val instanceof ObjectId || docVal instanceof ObjectId) {
+        return String(docVal) === String(val);
+      }
+      return docVal === val;
+    });
+  }
+
+  return {
+    _docs: docs,
+    async findOne(query = {}) {
+      return docs.find((d) => matches(d, query)) || null;
+    },
+    async insertOne(doc) {
+      const _id = doc._id || new ObjectId();
+      const inserted = { ...doc, _id };
+      docs.push(inserted);
+      return { insertedId: _id };
+    },
+    async updateOne(query, update) {
+      const idx = docs.findIndex((d) => matches(d, query));
+      if (idx === -1) return { matchedCount: 0, modifiedCount: 0 };
+      if (update.$set) Object.assign(docs[idx], update.$set);
+      if (update.$push) {
+        for (const [k, v] of Object.entries(update.$push)) {
+          if (!Array.isArray(docs[idx][k])) docs[idx][k] = [];
+          docs[idx][k].push(v);
+        }
+      }
+      return { matchedCount: 1, modifiedCount: 1 };
+    },
+    async findOneAndUpdate(query, update) {
+      const idx = docs.findIndex((d) => matches(d, query));
+      if (idx === -1) return null;
+      if (update.$set) Object.assign(docs[idx], update.$set);
+      return docs[idx];
+    },
+    async deleteOne(query) {
+      const idx = docs.findIndex((d) => matches(d, query));
+      if (idx === -1) return { deletedCount: 0 };
+      docs.splice(idx, 1);
+      return { deletedCount: 1 };
+    },
+    async countDocuments(query = {}) {
+      return docs.filter((d) => matches(d, query)).length;
+    },
+    find(query = {}) {
+      let filtered = docs.filter((d) => matches(d, query));
+      const chain = {
+        sort() {
+          return chain;
+        },
+        skip(n) {
+          filtered = filtered.slice(n);
+          return chain;
+        },
+        limit(n) {
+          filtered = filtered.slice(0, n);
+          return chain;
+        },
+        async toArray() {
+          return filtered;
+        },
+      };
+      return chain;
+    },
+    aggregate() {
+      return {
+        async toArray() {
+          return docs;
+        },
+      };
+    },
+  };
+}
+
+function createMemoryDB() {
+  const cols = {
+    users: createMemoryCollection(),
+    menuItems: createMemoryCollection(),
+    orders: createMemoryCollection(),
+    transactions: createMemoryCollection(),
+  };
+  return {
+    cols,
+    collection(name) {
+      return cols[name];
+    },
+  };
+}
+
+describe("PizzaHub Backend Security & Business Logic Tests", () => {
+  let server;
+  let baseUrl;
+  let memDb;
+
+  const TOKENS = {
+    customer: { sub: "auth-cust-1", email: "customer@test.com", name: "Cust One" },
+    vendor1: { sub: "auth-vend-1", email: "vendor1@test.com", name: "Vendor One" },
+    vendor2: { sub: "auth-vend-2", email: "vendor2@test.com", name: "Vendor Two" },
+    admin: { sub: "auth-admin-1", email: "admin@test.com", name: "Admin One" },
+    blocked: { sub: "auth-blocked-1", email: "blocked@test.com", name: "Blocked User" },
+  };
+
+  before(async () => {
+    setJwtVerifier(async (token) => {
+      if (TOKENS[token]) return TOKENS[token];
+      throw new Error("Invalid token");
+    });
+
+    await new Promise((resolve) => {
+      server = app.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        baseUrl = `http://127.0.0.1:${addr.port}/api`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  beforeEach(async () => {
+    memDb = createMemoryDB();
+    setTestDB(memDb);
+
+    await memDb.cols.users.insertOne({
+      _id: new ObjectId(),
+      authUserId: "auth-cust-1",
+      email: "customer@test.com",
+      name: "Cust One",
+      role: "customer",
+      isBlocked: false,
+      subscriptionPlan: "free",
+    });
+
+    await memDb.cols.users.insertOne({
+      _id: new ObjectId(),
+      authUserId: "auth-vend-1",
+      email: "vendor1@test.com",
+      name: "Vendor One",
+      role: "vendor",
+      isBlocked: false,
+      subscriptionPlan: "free",
+    });
+
+    await memDb.cols.users.insertOne({
+      _id: new ObjectId(),
+      authUserId: "auth-vend-2",
+      email: "vendor2@test.com",
+      name: "Vendor Two",
+      role: "vendor",
+      isBlocked: false,
+      subscriptionPlan: "free",
+    });
+
+    await memDb.cols.users.insertOne({
+      _id: new ObjectId(),
+      authUserId: "auth-admin-1",
+      email: "admin@test.com",
+      name: "Admin One",
+      role: "admin",
+      isBlocked: false,
+      subscriptionPlan: "free",
+    });
+
+    await memDb.cols.users.insertOne({
+      _id: new ObjectId(),
+      authUserId: "auth-blocked-1",
+      email: "blocked@test.com",
+      name: "Blocked User",
+      role: "customer",
+      isBlocked: true,
+      subscriptionPlan: "free",
+    });
+  });
+
+  it("rejects unauthenticated requests with 401 and blocked users with 403", async () => {
+    const resNoAuth = await fetch(`${baseUrl}/users/me`);
+    assert.equal(resNoAuth.status, 401);
+
+    const resBadToken = await fetch(`${baseUrl}/users/me`, {
+      headers: { Authorization: "Bearer invalid-token" },
+    });
+    assert.equal(resBadToken.status, 401);
+
+    const resBlocked = await fetch(`${baseUrl}/users/me`, {
+      headers: { Authorization: "Bearer blocked" },
+    });
+    assert.equal(resBlocked.status, 403);
+  });
+
+  it("prevents public registration from assigning admin role and blocks self role escalation", async () => {
+    TOKENS.newuser = { sub: "auth-new-1", email: "new@test.com", name: "New User" };
+    const syncRes = await fetch(`${baseUrl}/users/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer newuser",
+      },
+      body: JSON.stringify({ role: "admin" }),
+    });
+    assert.equal(syncRes.status, 400);
+
+    const patchRes = await fetch(`${baseUrl}/users/me`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer customer",
+      },
+      body: JSON.stringify({ role: "admin", subscriptionPlan: "premium" }),
+    });
+    assert.equal(patchRes.status, 400);
+  });
+
+  it("enforces role-based authorization (403) across customer, vendor, and admin routes", async () => {
+    const custOnAdmin = await fetch(`${baseUrl}/admin/users`, {
+      headers: { Authorization: "Bearer customer" },
+    });
+    assert.equal(custOnAdmin.status, 403);
+
+    const vendOnAdmin = await fetch(`${baseUrl}/admin/users`, {
+      headers: { Authorization: "Bearer vendor1" },
+    });
+    assert.equal(vendOnAdmin.status, 403);
+
+    const custOnVendor = await fetch(`${baseUrl}/vendor/menu`, {
+      headers: { Authorization: "Bearer customer" },
+    });
+    assert.equal(custOnVendor.status, 403);
+  });
+
+  it("enforces Free plan 3-item limit and vendor ownership", async () => {
+    const sampleItem = {
+      itemName: "Classic Pepperoni",
+      category: "Classic Pizzas",
+      description: "Crispy pepperoni with mozzarella and tomato sauce.",
+      price: 15.99,
+      location: "Brooklyn",
+      images: ["https://i.ibb.co/example/pizza.jpg"],
+    };
+
+    for (let i = 1; i <= 3; i++) {
+      const res = await fetch(`${baseUrl}/vendor/menu`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer vendor1",
+        },
+        body: JSON.stringify({ ...sampleItem, itemName: `Pizza ${i}` }),
+      });
+      assert.equal(res.status, 201);
+    }
+
+    // 4th item on Free plan must be rejected with 403
+    const res4th = await fetch(`${baseUrl}/vendor/menu`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer vendor1",
+      },
+      body: JSON.stringify({ ...sampleItem, itemName: "Pizza 4" }),
+    });
+    assert.equal(res4th.status, 403);
+
+    // Vendor 2 cannot delete Vendor 1's item
+    const vendor1Item = memDb.cols.menuItems._docs[0];
+    const deleteOther = await fetch(`${baseUrl}/vendor/menu/${vendor1Item._id}`, {
+      method: "DELETE",
+      headers: { Authorization: "Bearer vendor2" },
+    });
+    assert.equal(deleteOther.status, 403);
+  });
+
+  it("enforces order business rules: no duplicate active orders, pending-only cancel & vendor decision", async () => {
+    const vendor1 = await memDb.cols.users.findOne({ email: "vendor1@test.com" });
+    const itemInsert = await memDb.cols.menuItems.insertOne({
+      vendorId: vendor1._id,
+      itemName: "Approved Margherita",
+      category: "Classic Pizzas",
+      description: "Fresh basil and mozzarella.",
+      price: 14,
+      location: "NYC",
+      images: ["https://i.ibb.co/example/margherita.jpg"],
+      status: "approved",
+      createdAt: new Date(),
+    });
+
+    // Admin cannot place customer order
+    const adminOrder = await fetch(`${baseUrl}/orders`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer admin",
+      },
+      body: JSON.stringify({
+        itemId: String(itemInsert.insertedId),
+        deliveryDate: "2026-12-20",
+        deliveryAddress: "123 Pizza Lane",
+      }),
+    });
+    assert.equal(adminOrder.status, 403);
+
+    // Customer places valid order
+    const orderRes = await fetch(`${baseUrl}/orders`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer customer",
+      },
+      body: JSON.stringify({
+        itemId: String(itemInsert.insertedId),
+        deliveryDate: "2026-12-20",
+        deliveryAddress: "123 Pizza Lane",
+      }),
+    });
+    assert.equal(orderRes.status, 201);
+    const { order } = await orderRes.json();
+
+    // Duplicate active order for same item and deliveryDate must fail with 409
+    const dupRes = await fetch(`${baseUrl}/orders`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer customer",
+      },
+      body: JSON.stringify({
+        itemId: String(itemInsert.insertedId),
+        deliveryDate: "2026-12-20",
+        deliveryAddress: "123 Pizza Lane",
+      }),
+    });
+    assert.equal(dupRes.status, 409);
+
+    // Vendor accepts order
+    const acceptRes = await fetch(`${baseUrl}/orders/${order._id}/decision`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer vendor1",
+      },
+      body: JSON.stringify({ decision: "accepted" }),
+    });
+    assert.equal(acceptRes.status, 200);
+
+    // Customer cannot cancel an already accepted order
+    const cancelRes = await fetch(`${baseUrl}/orders/${order._id}/cancel`, {
+      method: "PATCH",
+      headers: { Authorization: "Bearer customer" },
+    });
+    assert.equal(cancelRes.status, 400);
+  });
+
+  it("handles Stripe webhook idempotently and downgrades on subscription deletion", async () => {
+    const vendor1 = await memDb.cols.users.findOne({ email: "vendor1@test.com" });
+
+    const completedEvent = {
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_test_123",
+          payment_status: "paid",
+          amount_total: 1999,
+          currency: "usd",
+          subscription: "sub_test_123",
+          metadata: { vendorId: String(vendor1._id) },
+        },
+      },
+    };
+
+    const first = await handleStripeEvent(completedEvent);
+    assert.equal(first.handled, true);
+    assert.equal(first.duplicate, false);
+
+    // Duplicate webhook must be ignored idempotently
+    const second = await handleStripeEvent(completedEvent);
+    assert.equal(second.handled, true);
+    assert.equal(second.duplicate, true);
+    assert.equal(memDb.cols.transactions._docs.length, 1);
+
+    const updatedVendor = await memDb.cols.users.findOne({ _id: vendor1._id });
+    assert.equal(updatedVendor.subscriptionPlan, "premium");
+
+    // Subscription deletion downgrades vendor back to free
+    await handleStripeEvent({
+      type: "customer.subscription.deleted",
+      data: { object: { id: "sub_test_123" } },
+    });
+
+    const downgradedVendor = await memDb.cols.users.findOne({ _id: vendor1._id });
+    assert.equal(downgradedVendor.subscriptionPlan, "free");
+  });
+});
