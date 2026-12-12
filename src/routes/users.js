@@ -48,12 +48,19 @@ router.post("/sync", verifyJwt, async (req, res, next) => {
         });
       }
 
+      const incomingImage = parsed.image || req.auth.image || "";
+      const syncUpdates = {};
       if (!existing.authUserId) {
-        await users.updateOne(
-          { _id: existing._id },
-          { $set: { authUserId, updatedAt: new Date() } }
-        );
-        existing.authUserId = authUserId;
+        syncUpdates.authUserId = authUserId;
+      }
+      if (!existing.image && incomingImage) {
+        syncUpdates.image = incomingImage;
+      }
+
+      if (Object.keys(syncUpdates).length > 0) {
+        syncUpdates.updatedAt = new Date();
+        await users.updateOne({ _id: existing._id }, { $set: syncUpdates });
+        Object.assign(existing, syncUpdates);
       }
 
       if (existing.subscriptionPlan === "premium" && !isVendorPremiumActive(existing)) {
