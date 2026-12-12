@@ -111,12 +111,16 @@ export async function loadCurrentUser(req, res, next) {
         {
           $set: {
             subscriptionPlan: "free",
+            subscriptionStatus: "expired",
+            cancelAtPeriodEnd: false,
             subscriptionExpiresAt: null,
             updatedAt: new Date(),
           },
         }
       );
       user.subscriptionPlan = "free";
+      user.subscriptionStatus = "expired";
+      user.cancelAtPeriodEnd = false;
       user.subscriptionExpiresAt = null;
     }
 

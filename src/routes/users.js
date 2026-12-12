@@ -69,12 +69,16 @@ router.post("/sync", verifyJwt, async (req, res, next) => {
           {
             $set: {
               subscriptionPlan: "free",
+              subscriptionStatus: "expired",
+              cancelAtPeriodEnd: false,
               subscriptionExpiresAt: null,
               updatedAt: new Date(),
             },
           }
         );
         existing.subscriptionPlan = "free";
+        existing.subscriptionStatus = "expired";
+        existing.cancelAtPeriodEnd = false;
         existing.subscriptionExpiresAt = null;
       }
 

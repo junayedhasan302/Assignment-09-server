@@ -45,6 +45,8 @@ export async function ensureIndexes(database) {
     users.createIndex({ email: 1 }, { unique: true }),
     users.createIndex({ authUserId: 1 }, { unique: true, sparse: true }),
     users.createIndex({ role: 1 }),
+    users.createIndex({ stripeCustomerId: 1 }, { sparse: true }),
+    users.createIndex({ stripeSubscriptionId: 1 }, { sparse: true }),
 
     menuItems.createIndex({ vendorId: 1, status: 1 }),
     menuItems.createIndex({ status: 1, category: 1, location: 1 }),

@@ -385,6 +385,20 @@ describe("PizzaHub Backend Security & Business Logic Tests", () => {
   it("handles Stripe webhook idempotently and downgrades on subscription deletion", async () => {
     const vendor1 = await memDb.cols.users.findOne({ email: "vendor1@test.com" });
 
+    const futurePeriodEnd = Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60;
+    const mockStripeClient = {
+      subscriptions: {
+        async retrieve(id) {
+          return {
+            id,
+            status: "active",
+            cancel_at_period_end: false,
+            current_period_end: futurePeriodEnd,
+          };
+        },
+      },
+    };
+
     const completedEvent = {
       type: "checkout.session.completed",
       data: {
@@ -393,24 +407,94 @@ describe("PizzaHub Backend Security & Business Logic Tests", () => {
           payment_status: "paid",
           amount_total: 1999,
           currency: "usd",
+          customer: "cus_test_123",
           subscription: "sub_test_123",
           metadata: { vendorId: String(vendor1._id) },
         },
       },
     };
 
-    const first = await handleStripeEvent(completedEvent);
+    const first = await handleStripeEvent(completedEvent, mockStripeClient);
     assert.equal(first.handled, true);
     assert.equal(first.duplicate, false);
 
     // Duplicate webhook must be ignored idempotently
-    const second = await handleStripeEvent(completedEvent);
+    const second = await handleStripeEvent(completedEvent, mockStripeClient);
     assert.equal(second.handled, true);
     assert.equal(second.duplicate, true);
     assert.equal(memDb.cols.transactions._docs.length, 1);
 
     const updatedVendor = await memDb.cols.users.findOne({ _id: vendor1._id });
     assert.equal(updatedVendor.subscriptionPlan, "premium");
+    assert.equal(updatedVendor.stripeCustomerId, "cus_test_123");
+    assert.equal(updatedVendor.stripeSubscriptionId, "sub_test_123");
+    assert.equal(updatedVendor.subscriptionStatus, "active");
+    assert.equal(
+      new Date(updatedVendor.subscriptionExpiresAt).getTime(),
+      futurePeriodEnd * 1000
+    );
+
+    // Scheduled cancel at period end must preserve Premium until period end
+    await handleStripeEvent({
+      type: "customer.subscription.updated",
+      data: {
+        object: {
+          id: "sub_test_123",
+          customer: "cus_test_123",
+          status: "active",
+          cancel_at_period_end: true,
+          current_period_end: futurePeriodEnd,
+        },
+      },
+    });
+    const cancelingVendor = await memDb.cols.users.findOne({ _id: vendor1._id });
+    assert.equal(cancelingVendor.subscriptionPlan, "premium");
+    assert.equal(cancelingVendor.cancelAtPeriodEnd, true);
+
+    // Failed invoice marks past_due and logs failed transaction idempotently
+    const failedEvent = {
+      type: "invoice.payment_failed",
+      data: {
+        object: {
+          id: "in_fail_1",
+          subscription: "sub_test_123",
+          customer: "cus_test_123",
+          amount_due: 1999,
+          currency: "usd",
+        },
+      },
+    };
+    await handleStripeEvent(failedEvent);
+    await handleStripeEvent(failedEvent);
+    const pastDueVendor = await memDb.cols.users.findOne({ _id: vendor1._id });
+    assert.equal(pastDueVendor.subscriptionStatus, "past_due");
+    assert.equal(memDb.cols.transactions._docs.length, 2);
+
+    // Renewal invoice extends period end and logs paid renewal idempotently
+    const nextPeriodEnd = futurePeriodEnd + 30 * 24 * 60 * 60;
+    const renewalEvent = {
+      type: "invoice.payment_succeeded",
+      data: {
+        object: {
+          id: "in_renew_1",
+          billing_reason: "subscription_cycle",
+          subscription: "sub_test_123",
+          customer: "cus_test_123",
+          amount_paid: 1999,
+          currency: "usd",
+          lines: { data: [{ period: { end: nextPeriodEnd } }] },
+        },
+      },
+    };
+    await handleStripeEvent(renewalEvent);
+    await handleStripeEvent(renewalEvent);
+    const renewedVendor = await memDb.cols.users.findOne({ _id: vendor1._id });
+    assert.equal(renewedVendor.subscriptionStatus, "active");
+    assert.equal(
+      new Date(renewedVendor.subscriptionExpiresAt).getTime(),
+      nextPeriodEnd * 1000
+    );
+    assert.equal(memDb.cols.transactions._docs.length, 3);
 
     // Subscription deletion downgrades vendor back to free
     await handleStripeEvent({
@@ -420,6 +504,8 @@ describe("PizzaHub Backend Security & Business Logic Tests", () => {
 
     const downgradedVendor = await memDb.cols.users.findOne({ _id: vendor1._id });
     assert.equal(downgradedVendor.subscriptionPlan, "free");
+    assert.equal(downgradedVendor.subscriptionStatus, "canceled");
+    assert.equal(downgradedVendor.stripeSubscriptionId, null);
   });
 
   it("blocks public/customer access to non-approved menu items while preserving owner/admin access", async () => {
