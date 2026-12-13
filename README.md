@@ -35,7 +35,7 @@ npm run dev
 - `JWT_ISSUER` — Expected JWT issuer
 - `JWT_AUDIENCE` — Expected JWT audience
 - `STRIPE_SECRET_KEY` — Stripe test/live secret key
-- `STRIPE_WEBHOOK_SECRET` — Stripe webhook signing secret (optional for local dev; required for background recurring webhook sync in production)
+- `STRIPE_WEBHOOK_SECRET` — Stripe webhook signing secret used to verify `stripe-signature` headers on `POST /api/webhooks/stripe`
 - `STRIPE_PRICE_ID` — Stripe recurring price ID (required for `mode: "subscription"` Vendor Premium checkout)
 - `PREMIUM_PLAN_AMOUNT` / `PREMIUM_PLAN_CURRENCY` — Fallback price config
 - `IMGBB_API_KEY` — ImgBB API key
@@ -59,10 +59,15 @@ npm run seed:admin
 1. Authenticated vendor calls `POST /api/subscriptions/checkout` (strictly `mode: "subscription"` with `STRIPE_PRICE_ID`; returns `503` if missing).
 2. Server creates a Stripe Checkout Session with `metadata: { vendorId, plan: "premium" }`.
 3. On redirect to `/payment/success?session_id=...`, `POST /api/subscriptions/verify-session` retrieves the session from Stripe, verifies `mode === "subscription"`, `status === "complete"`, `payment_status === "paid"`, `metadata.plan === "premium"`, and vendor ownership, then activates Premium idempotently via `handleStripeEvent()`.
-4. Stripe sends recurring events to `POST /api/webhooks/stripe` (mounted with `express.raw` before `express.json`).
-5. Server verifies `stripe-signature` via `stripe.webhooks.constructEvent` (requires `STRIPE_WEBHOOK_SECRET`, which is not yet configured in Vercel production).
-6. `checkout.session.completed` checks `transactions.stripeSessionId` for idempotency, records the transaction, and activates `subscriptionPlan: "premium"` only when `mode === "subscription"` and `payment_status === "paid"`.
-7. `customer.subscription.deleted` downgrades the vendor back to `"free"`.
+4. Stripe sends recurring events to the verified production webhook endpoint `https://pforpizza-server.vercel.app/api/webhooks/stripe` (mounted with `express.raw` before `express.json`).
+5. Server verifies `stripe-signature` via `stripe.webhooks.constructEvent` using `STRIPE_WEBHOOK_SECRET` and rejects missing or invalid signatures with HTTP `400`.
+6. Duplicate events are handled idempotently using `transactions.stripeSessionId` (so repeated deliveries do not create duplicate transactions).
+7. Supported and verified lifecycle events:
+   - `checkout.session.completed` — activates `subscriptionPlan: "premium"` only when `mode === "subscription"` and `payment_status === "paid"`.
+   - `customer.subscription.updated` — syncs `subscriptionStatus`, `cancelAtPeriodEnd`, and `subscriptionExpiresAt`.
+   - `invoice.payment_succeeded` — records renewal transactions on `subscription_cycle` and keeps Premium active.
+   - `invoice.payment_failed` — records failed payment attempts and sets `subscriptionStatus: "past_due"`.
+   - `customer.subscription.deleted` — downgrades the vendor back to `"free"` (`subscriptionStatus: "canceled"`).
 
 ## Challenge Implementation Notes
 - **Advanced Search & Sorting (`GET /api/menu`):** Supports `search` (regex across `itemName`, `description`, `category`, `location`), `category`, `location`, `sort` (`newest`, `price_asc`, `price_desc`), and pagination (`page`, `limit`). Only `status: "approved"` items are returned publicly, with Premium vendors prioritized on default sort.
