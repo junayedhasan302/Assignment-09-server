@@ -4,8 +4,18 @@ import { env } from "../config/env.js";
 import { getCollections } from "../config/db.js";
 import { verifyJwt, loadCurrentUser, requireRole } from "../middleware/auth.js";
 import { isVendorPremiumActive } from "../utils/subscription.js";
+import { handleStripeEvent } from "./webhooks.js";
 
 const router = Router();
+let testStripeClient = null;
+
+export function setTestStripeClient(client) {
+  testStripeClient = client;
+}
+
+function getStripeClient() {
+  return testStripeClient || new Stripe(env.stripeSecretKey);
+}
 
 router.use(verifyJwt, loadCurrentUser, requireRole("vendor"));
 
@@ -20,10 +30,17 @@ function hasConfiguredPriceId() {
  */
 router.post("/checkout", async (req, res, next) => {
   try {
-    if (!env.stripeSecretKey) {
+    if (!env.stripeSecretKey && !testStripeClient) {
       return res.status(503).json({
         success: false,
         message: "Stripe is not configured on the server.",
+      });
+    }
+
+    if (!hasConfiguredPriceId()) {
+      return res.status(503).json({
+        success: false,
+        message: "Stripe recurring price ID is not configured on the server.",
       });
     }
 
@@ -34,7 +51,7 @@ router.post("/checkout", async (req, res, next) => {
       });
     }
 
-    const stripe = new Stripe(env.stripeSecretKey);
+    const stripe = getStripeClient();
     const { users } = getCollections();
 
     let stripeCustomerId = req.user.stripeCustomerId || null;
@@ -55,41 +72,23 @@ router.post("/checkout", async (req, res, next) => {
 
     const vendorIdStr = String(req.user._id);
     const sessionConfig = {
+      mode: "subscription",
       payment_method_types: ["card"],
       customer: stripeCustomerId,
+      line_items: [{ price: env.stripePriceId, quantity: 1 }],
       metadata: {
         vendorId: vendorIdStr,
         plan: "premium",
       },
-      success_url: `${env.frontendUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${env.frontendUrl}/payment/cancel`,
-    };
-
-    if (hasConfiguredPriceId()) {
-      sessionConfig.mode = "subscription";
-      sessionConfig.line_items = [{ price: env.stripePriceId, quantity: 1 }];
-      sessionConfig.subscription_data = {
+      subscription_data: {
         metadata: {
           vendorId: vendorIdStr,
           plan: "premium",
         },
-      };
-    } else {
-      sessionConfig.mode = "payment";
-      sessionConfig.line_items = [
-        {
-          price_data: {
-            currency: env.premiumPlanCurrency,
-            product_data: {
-              name: "P For Pizza Vendor Premium Plan",
-              description: "Unlimited active menu items & featured placement",
-            },
-            unit_amount: Math.round(env.premiumPlanAmount * 100),
-          },
-          quantity: 1,
-        },
-      ];
-    }
+      },
+      success_url: `${env.frontendUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${env.frontendUrl}/payment/cancel`,
+    };
 
     const session = await stripe.checkout.sessions.create(sessionConfig);
 
@@ -98,6 +97,86 @@ router.post("/checkout", async (req, res, next) => {
       mode: sessionConfig.mode,
       sessionId: session.id,
       url: session.url,
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+/**
+ * POST /api/subscriptions/verify-session
+ * Verifies a completed Stripe Checkout Session directly with Stripe and activates
+ * the vendor's Premium plan idempotently (fallback when webhooks are delayed or unconfigured).
+ */
+router.post("/verify-session", async (req, res, next) => {
+  try {
+    if (!env.stripeSecretKey && !testStripeClient) {
+      return res.status(503).json({
+        success: false,
+        message: "Stripe is not configured on the server.",
+      });
+    }
+
+    const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId.trim() : "";
+    if (!sessionId) {
+      return res.status(400).json({
+        success: false,
+        message: "Checkout session ID is required.",
+      });
+    }
+
+    const stripe = getStripeClient();
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+    const sessionVendorId = session.metadata?.vendorId ? String(session.metadata.vendorId) : null;
+    const sessionCustomerId = session.customer ? String(session.customer) : null;
+    const ownsSession = sessionVendorId
+      ? sessionVendorId === String(req.user._id)
+      : Boolean(req.user.stripeCustomerId && sessionCustomerId === req.user.stripeCustomerId);
+
+    if (!ownsSession) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden. This checkout session does not belong to your account.",
+      });
+    }
+
+    if (session.mode !== "subscription" || !session.subscription) {
+      return res.status(400).json({
+        success: false,
+        message: "Only recurring subscription checkout sessions can activate Vendor Premium.",
+      });
+    }
+
+    if (session.metadata?.plan !== "premium") {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid subscription plan for this checkout session.",
+      });
+    }
+
+    if (session.status !== "complete" || session.payment_status !== "paid") {
+      return res.status(400).json({
+        success: false,
+        message: "Checkout session payment is not completed yet.",
+      });
+    }
+
+    await handleStripeEvent(
+      {
+        type: "checkout.session.completed",
+        data: { object: session },
+      },
+      stripe
+    );
+
+    const { users } = getCollections();
+    const updatedUser = await users.findOne({ _id: req.user._id });
+
+    return res.json({
+      success: true,
+      subscriptionPlan: updatedUser?.subscriptionPlan || "free",
+      subscriptionStatus: updatedUser?.subscriptionStatus || "inactive",
     });
   } catch (error) {
     return next(error);

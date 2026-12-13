@@ -44,6 +44,12 @@ export async function handleStripeEvent(event, stripeClient = null) {
 
   if (event.type === "checkout.session.completed") {
     const session = event.data.object;
+    if (session.mode !== "subscription") {
+      return {
+        handled: false,
+        reason: "Only recurring subscription checkout sessions can activate Vendor Premium",
+      };
+    }
     const subscriptionId = session.subscription ? String(session.subscription) : null;
     const customerId = session.customer ? String(session.customer) : null;
     const vendorId = await resolveVendorObjectId({

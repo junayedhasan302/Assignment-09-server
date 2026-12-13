@@ -5,6 +5,8 @@ import app from "../src/app.js";
 import { setTestDB } from "../src/config/db.js";
 import { setJwtVerifier } from "../src/middleware/auth.js";
 import { handleStripeEvent } from "../src/routes/webhooks.js";
+import { setTestStripeClient } from "../src/routes/subscriptions.js";
+import { env } from "../src/config/env.js";
 
 /**
  * Lightweight in-memory MongoDB collection mock for deterministic API & security testing.
@@ -456,17 +458,52 @@ describe("PizzaHub Backend Security & Business Logic Tests", () => {
       },
     };
 
+    const missingModeRes = await handleStripeEvent(
+      {
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_missing_mode",
+            payment_status: "paid",
+            customer: "cus_test_123",
+            subscription: "sub_test_123",
+            metadata: { vendorId: String(vendor1._id), plan: "premium" },
+          },
+        },
+      },
+      mockStripeClient
+    );
+    assert.equal(missingModeRes.handled, false);
+
+    const paymentModeRes = await handleStripeEvent(
+      {
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_payment_mode_webhook",
+            mode: "payment",
+            payment_status: "paid",
+            customer: "cus_test_123",
+            metadata: { vendorId: String(vendor1._id), plan: "premium" },
+          },
+        },
+      },
+      mockStripeClient
+    );
+    assert.equal(paymentModeRes.handled, false);
+
     const completedEvent = {
       type: "checkout.session.completed",
       data: {
         object: {
           id: "cs_test_123",
+          mode: "subscription",
           payment_status: "paid",
           amount_total: 1999,
           currency: "usd",
           customer: "cus_test_123",
           subscription: "sub_test_123",
-          metadata: { vendorId: String(vendor1._id) },
+          metadata: { vendorId: String(vendor1._id), plan: "premium" },
         },
       },
     };
@@ -796,5 +833,169 @@ describe("PizzaHub Backend Security & Business Logic Tests", () => {
 
     const statuses = responses.map((r) => r.status).sort();
     assert.deepEqual(statuses, [201, 409, 409]);
+  });
+
+  it("verifies subscription checkout sessions securely and rejects payment/unpaid/unauthorized sessions", async () => {
+    const vendor1 = await memDb.cols.users.findOne({ email: "vendor1@test.com" });
+    const vendor2 = await memDb.cols.users.findOne({ email: "vendor2@test.com" });
+    const futurePeriodEnd = Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60;
+
+    const mockSessions = {
+      cs_sub_valid: {
+        id: "cs_sub_valid",
+        mode: "subscription",
+        status: "complete",
+        payment_status: "paid",
+        customer: "cus_vendor1",
+        subscription: "sub_vendor1_valid",
+        amount_total: 1999,
+        currency: "usd",
+        metadata: { vendorId: String(vendor1._id), plan: "premium" },
+      },
+      cs_payment_mode: {
+        id: "cs_payment_mode",
+        mode: "payment",
+        status: "complete",
+        payment_status: "paid",
+        customer: "cus_vendor2",
+        subscription: null,
+        amount_total: 1999,
+        currency: "usd",
+        metadata: { vendorId: String(vendor2._id), plan: "premium" },
+      },
+      cs_unpaid: {
+        id: "cs_unpaid",
+        mode: "subscription",
+        status: "open",
+        payment_status: "unpaid",
+        customer: "cus_vendor2",
+        subscription: "sub_vendor2_unpaid",
+        amount_total: 1999,
+        currency: "usd",
+        metadata: { vendorId: String(vendor2._id), plan: "premium" },
+      },
+      cs_wrong_plan: {
+        id: "cs_wrong_plan",
+        mode: "subscription",
+        status: "complete",
+        payment_status: "paid",
+        customer: "cus_vendor2",
+        subscription: "sub_vendor2_wrong_plan",
+        amount_total: 1999,
+        currency: "usd",
+        metadata: { vendorId: String(vendor2._id) },
+      },
+    };
+
+    setTestStripeClient({
+      checkout: {
+        sessions: {
+          retrieve: async (id) => mockSessions[id],
+        },
+      },
+      subscriptions: {
+        retrieve: async (id) => ({
+          id,
+          status: "active",
+          current_period_end: futurePeriodEnd,
+          cancel_at_period_end: false,
+        }),
+      },
+    });
+
+    const prevPriceId = env.stripePriceId;
+    try {
+      // 0. Checkout refuses to fall back to payment mode when STRIPE_PRICE_ID is missing
+      env.stripePriceId = "";
+      const checkoutRes = await fetch(`${baseUrl}/subscriptions/checkout`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer vendor2",
+        },
+      });
+      assert.equal(checkoutRes.status, 503);
+      env.stripePriceId = prevPriceId;
+
+      // 1. Payment mode is rejected
+      const paymentRes = await fetch(`${baseUrl}/subscriptions/verify-session`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer vendor2",
+        },
+        body: JSON.stringify({ sessionId: "cs_payment_mode" }),
+      });
+      assert.equal(paymentRes.status, 400);
+
+      // 1b. Missing/invalid plan metadata is rejected
+      const wrongPlanRes = await fetch(`${baseUrl}/subscriptions/verify-session`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer vendor2",
+        },
+        body: JSON.stringify({ sessionId: "cs_wrong_plan" }),
+      });
+      assert.equal(wrongPlanRes.status, 400);
+
+      // 2. Unpaid / incomplete session is rejected
+      const unpaidRes = await fetch(`${baseUrl}/subscriptions/verify-session`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer vendor2",
+        },
+        body: JSON.stringify({ sessionId: "cs_unpaid" }),
+      });
+      assert.equal(unpaidRes.status, 400);
+
+      // 3. Wrong vendor ownership is rejected
+      const wrongOwnerRes = await fetch(`${baseUrl}/subscriptions/verify-session`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer vendor2",
+        },
+        body: JSON.stringify({ sessionId: "cs_sub_valid" }),
+      });
+      assert.equal(wrongOwnerRes.status, 403);
+
+      // 4. Valid subscription mode activates Premium for the owning vendor
+      const validRes = await fetch(`${baseUrl}/subscriptions/verify-session`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer vendor1",
+        },
+        body: JSON.stringify({ sessionId: "cs_sub_valid" }),
+      });
+      assert.equal(validRes.status, 200);
+      const validData = await validRes.json();
+      assert.equal(validData.subscriptionPlan, "premium");
+      assert.equal(validData.subscriptionStatus, "active");
+
+      // 5. Repeated verification is idempotent and does not duplicate transactions
+      const repeatRes = await fetch(`${baseUrl}/subscriptions/verify-session`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer vendor1",
+        },
+        body: JSON.stringify({ sessionId: "cs_sub_valid" }),
+      });
+      assert.equal(repeatRes.status, 200);
+
+      const txCount = await memDb.cols.transactions.countDocuments({
+        stripeSessionId: "cs_sub_valid",
+      });
+      assert.equal(txCount, 1);
+
+      const vendor2After = await memDb.cols.users.findOne({ _id: vendor2._id });
+      assert.equal(vendor2After.subscriptionPlan, "free");
+    } finally {
+      env.stripePriceId = prevPriceId;
+      setTestStripeClient(null);
+    }
   });
 });
