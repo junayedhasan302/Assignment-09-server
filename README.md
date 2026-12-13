@@ -3,7 +3,8 @@
 Production-ready REST API for **P For Pizza (PFP)**, built with Node.js, Express.js, MongoDB Native Driver, `jose` JWT verification (paired with Better Auth JWKS), Stripe Checkout & Webhooks, and ImgBB image hosting.
 
 ## Live & Repository Links
-- **Live Website:** `<ADD_YOUR_DEPLOYED_CLIENT_URL>`
+- **Live Website:** https://pforpizza.vercel.app
+- **Live Backend API:** https://pforpizza-server.vercel.app
 - **Client Repository:** https://github.com/junayedhasan302/Assignment-09-client
 - **Server Repository:** https://github.com/junayedhasan302/Assignment-09-server
 
@@ -34,8 +35,8 @@ npm run dev
 - `JWT_ISSUER` — Expected JWT issuer
 - `JWT_AUDIENCE` — Expected JWT audience
 - `STRIPE_SECRET_KEY` — Stripe test/live secret key
-- `STRIPE_WEBHOOK_SECRET` — Stripe webhook signing secret
-- `STRIPE_PRICE_ID` — Optional Stripe recurring price ID
+- `STRIPE_WEBHOOK_SECRET` — Stripe webhook signing secret (optional for local dev; required for background recurring webhook sync in production)
+- `STRIPE_PRICE_ID` — Stripe recurring price ID (required for `mode: "subscription"` Vendor Premium checkout)
 - `PREMIUM_PLAN_AMOUNT` / `PREMIUM_PLAN_CURRENCY` — Fallback price config
 - `IMGBB_API_KEY` — ImgBB API key
 - `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` — Used only by `npm run seed:admin`
@@ -55,12 +56,13 @@ npm run seed:admin
 ```
 
 ## Stripe Checkout & Webhook Workflow
-1. Authenticated vendor calls `POST /api/subscriptions/checkout`.
-2. Server creates a Stripe Checkout Session with `metadata.vendorId`.
-3. Stripe sends events to `POST /api/webhooks/stripe` (mounted with `express.raw` before `express.json`).
-4. Server verifies `stripe-signature` via `stripe.webhooks.constructEvent`.
-5. `checkout.session.completed` checks `transactions.stripeSessionId` for idempotency, records the transaction, and activates `subscriptionPlan: "premium"` only when `payment_status === "paid"`.
-6. `customer.subscription.deleted` downgrades the vendor back to `"free"`.
+1. Authenticated vendor calls `POST /api/subscriptions/checkout` (strictly `mode: "subscription"` with `STRIPE_PRICE_ID`; returns `503` if missing).
+2. Server creates a Stripe Checkout Session with `metadata: { vendorId, plan: "premium" }`.
+3. On redirect to `/payment/success?session_id=...`, `POST /api/subscriptions/verify-session` retrieves the session from Stripe, verifies `mode === "subscription"`, `status === "complete"`, `payment_status === "paid"`, `metadata.plan === "premium"`, and vendor ownership, then activates Premium idempotently via `handleStripeEvent()`.
+4. Stripe sends recurring events to `POST /api/webhooks/stripe` (mounted with `express.raw` before `express.json`).
+5. Server verifies `stripe-signature` via `stripe.webhooks.constructEvent` (requires `STRIPE_WEBHOOK_SECRET`, which is not yet configured in Vercel production).
+6. `checkout.session.completed` checks `transactions.stripeSessionId` for idempotency, records the transaction, and activates `subscriptionPlan: "premium"` only when `mode === "subscription"` and `payment_status === "paid"`.
+7. `customer.subscription.deleted` downgrades the vendor back to `"free"`.
 
 ## Challenge Implementation Notes
 - **Advanced Search & Sorting (`GET /api/menu`):** Supports `search` (regex across `itemName`, `description`, `category`, `location`), `category`, `location`, `sort` (`newest`, `price_asc`, `price_desc`), and pagination (`page`, `limit`). Only `status: "approved"` items are returned publicly, with Premium vendors prioritized on default sort.
